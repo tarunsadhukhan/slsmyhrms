@@ -15,5 +15,8 @@ data class FaceRecognitionResponse(
     @SerializedName("queued")            val queued: Boolean? = null,
     // Set by the server when an offline face match was re-verified with dlib.
     @SerializedName("face_verify_status") val faceVerifyStatus: String? = null,
-    @SerializedName("duplicate")         val duplicate: Boolean? = null
+    @SerializedName("duplicate")         val duplicate: Boolean? = null,
+    // Why the server changed the attendance type (e.g. Regular → OT because the
+    // employee already worked another shift that day). Null when unchanged.
+    @SerializedName("note")              val note: String? = null
 )

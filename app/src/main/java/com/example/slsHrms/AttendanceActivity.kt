@@ -1257,8 +1257,9 @@ class AttendanceActivity : AppCompatActivity() {
                         if (result != null && result.status == "success") {
                             showAlert(
                                 "Success",
-                                "Attendance marked for ${result.empName}!",
-                                AlertType.SUCCESS
+                                "Attendance marked for ${result.empName}!" +
+                                    (result.note?.let { "\n\n$it" } ?: ""),
+                                if (result.note != null) AlertType.WARNING else AlertType.SUCCESS
                             )
                             // Clear form for next entry
                             capturedBase64 = null
@@ -1530,7 +1531,11 @@ class AttendanceActivity : AppCompatActivity() {
                                     AlertType.SUCCESS
                                 )
                             } else {
-                                showAlert("Success", "Attendance marked for $who!", AlertType.SUCCESS)
+                                showAlert(
+                                    "Success",
+                                    "Attendance marked for $who!" + (result.note?.let { "\n\n$it" } ?: ""),
+                                    if (result.note != null) AlertType.WARNING else AlertType.SUCCESS
+                                )
                             }
                             // Start the face cooldown clock for this employee.
                             if (faceValidated) com.example.slsHrms.face.FacePrefs.notePunch(empCode)
