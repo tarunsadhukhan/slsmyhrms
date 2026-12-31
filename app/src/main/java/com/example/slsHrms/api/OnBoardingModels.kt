@@ -38,3 +38,30 @@ data class OnBoardingRegisterResponse(
     @SerializedName("queued") val queued: Boolean? = null
 )
 
+/** May this branch create employees from the app, and the EB No to show. */
+data class NewEmployeeInfo(
+    @SerializedName("status") val status: String?,
+    @SerializedName("allowed") val allowed: Boolean?,
+    @SerializedName("emp_code") val empCode: String?,
+    @SerializedName("message") val message: String?
+)
+
+data class NewEmployeeRequest(
+    @SerializedName("branch_id") val branchId: Int,
+    @SerializedName("name") val name: String,
+    @SerializedName("gender") val gender: String,
+    @SerializedName("department_id") val departmentId: Int,
+    @SerializedName("designation_id") val designationId: Int,
+    @SerializedName("face_image") val faceImage: String,
+    @SerializedName("embedding_mobile") val embeddingMobile: List<Float>?,
+    @SerializedName("mobile_model_ver") val mobileModelVer: String?,
+    @SerializedName("user_id") val userId: Int
+)
+
+data class NewEmployeeResponse(
+    @SerializedName("status") val status: String?,
+    // On a 409: EB No of the employee this face already belongs to.
+    @SerializedName("duplicate_of") val duplicateOf: String?,
+    @SerializedName("emp_code") val empCode: String?,
+    @SerializedName("message") val message: String?
+)

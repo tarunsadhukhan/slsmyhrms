@@ -75,8 +75,22 @@
                         android:text="Search"
                         android:backgroundTint="@color/toolbar_dark_blue"
                         android:textColor="@color/white"
-                        android:paddingStart="20dp"
-                        android:paddingEnd="20dp" />
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp" />
+
+                    <!-- Shown when the branch has a category with app_create = 1 -->
+                    <Button
+                        android:id="@+id/btnNew"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:minWidth="0dp"
+                        android:text="+ New"
+                        android:backgroundTint="@color/toolbar_dark_blue"
+                        android:textColor="@color/white"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:visibility="gone" />
                 </LinearLayout>
 
                 <!-- Employee Info Card -->

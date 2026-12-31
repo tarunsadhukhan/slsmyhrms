@@ -951,6 +951,16 @@ class DashboardActivity : AppCompatActivity() {
             startActivity(intent)
         }
 
+        binding.menuAttendanceR.setOnClickListener {
+            val intent = Intent(this, AttendanceActivity::class.java)
+            intent.putExtra("CO_ID", selectedCompanyId)
+            intent.putExtra("BRANCH_ID", selectedBranchId)
+            intent.putExtra(AttendanceActivity.EXTRA_TITLE, "Attendance (R)")
+            intent.putExtra(AttendanceActivity.EXTRA_LIVE_CAPTURE, true)
+            intent.putExtra(AttendanceActivity.EXTRA_CURRENT_SPELL, true)
+            startActivity(intent)
+        }
+
         binding.menuAttendanceReports.setOnClickListener {
             val intent = Intent(this, AttendanceReportsActivity::class.java)
             intent.putExtra("CO_ID", selectedCompanyId)
@@ -1171,6 +1181,7 @@ class DashboardActivity : AppCompatActivity() {
             "menu_attendance_dashboard"   to binding.menuAttendanceDashboard,
             "menu_onboarding"             to binding.menuOnBoarding,
             "menu_attendance_entry"       to binding.menuAttendanceEntry,
+            "menu_attendance_r"           to binding.menuAttendanceR,
             "menu_attendance_reports"     to binding.menuAttendanceReports,
             "leave_entries"               to binding.menuLeaveEntries,
             "menu_canteen"                to binding.menuCanteenEntry,

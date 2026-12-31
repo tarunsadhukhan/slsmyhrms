@@ -109,7 +109,9 @@ interface ApiService {
         @Query("branch_id") branchId: Int,
         @Query("since") since: String? = null,
         @Query("offset") offset: Int = 0,
-        @Query("limit") limit: Int = 200
+        @Query("limit") limit: Int = 200,
+        // 1 = also send blacklisted / suspended people HR has made inactive.
+        @Query("restricted") restricted: Int? = null
     ): Call<FaceEmbeddingResponse>
 
     @GET(ApiRoutes.SYNC_REVIEW_COUNT)
@@ -248,6 +250,10 @@ interface ApiService {
 
     @POST(ApiRoutes.LEAVE_TRANSACTIONS)
     fun saveLeaveTransaction(@Body request: LeaveSaveRequest): Call<LeaveSaveResponse>
+
+    // ── Blacklist / Suspension ─────────────────────────────────
+    @GET(ApiRoutes.EMPLOYEE_RESTRICTIONS_ACTIVE)
+    fun getActiveRestrictions(@Query("branch_id") branchId: Int): Call<ActiveRestrictionResponse>
 
     // ── Canteen Entries ────────────────────────────────────────
     @GET(ApiRoutes.CANTEEN_ENTRIES)
@@ -420,6 +426,12 @@ interface ApiService {
 
     @POST(ApiRoutes.ONBOARDING_REGISTER_FACE)
     fun registerOnBoardingFace(@Body request: OnBoardingRegisterRequest): Call<OnBoardingRegisterResponse>
+
+    @GET(ApiRoutes.ONBOARDING_NEW_EMPLOYEE)
+    fun getNewEmployeeInfo(@Query("branch_id") branchId: Int): Call<NewEmployeeInfo>
+
+    @POST(ApiRoutes.ONBOARDING_NEW_EMPLOYEE)
+    fun createNewEmployee(@Body request: NewEmployeeRequest): Call<NewEmployeeResponse>
 
     // ── Weight Entry ──────────────────────────────────────────────────
     @GET(ApiRoutes.WEIGHT_TRANSACTIONS)

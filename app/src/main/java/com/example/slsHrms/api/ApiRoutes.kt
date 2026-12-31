@@ -40,6 +40,7 @@ object ApiRoutes {
     const val STATUS_MST             = "status-mst"
     const val LEAVE_TYPES            = "leave-types"
     const val LEAVE_TRANSACTIONS     = "leave-transactions"
+    const val EMPLOYEE_RESTRICTIONS_ACTIVE = "employee-restrictions/active"
     const val CANTEEN_ENTRIES        = "canteen-entries"
     const val CANTEEN_ENTRY_DETAIL   = "canteen-entries/{id}"
 
@@ -153,6 +154,7 @@ object ApiRoutes {
 
     // ── Onboarding (Face Registration) ────────────────────────────────────────
     const val ONBOARDING_EMPLOYEE   = "onboarding/employee/{emp_code}"
+    const val ONBOARDING_NEW_EMPLOYEE = "onboarding/new-employee"  // online only: the server assigns the EB No
     const val ONBOARDING_REGISTER   = "onboarding/register-face"
     const val ONBOARDING_REGISTER_FACE = "onboarding/register-face"  // Alias
 

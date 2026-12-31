@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="8dp">
+
+        <!-- Assigned by the server; never typed -->
+        <TextView
+            android:id="@+id/tvNewEbNo"
+            style="@style/NewEmployeeField"
+            android:background="@drawable/bg_input_rounded"
+            android:gravity="center_vertical"
+            android:hint="Eb No"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:textColor="@color/black"
+            android:textColorHint="@color/hint_text"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/etNewName"
+            style="@style/NewEmployeeField"
+            android:background="@drawable/bg_input_rounded"
+            android:hint="Name"
+            android:importantForAutofill="no"
+            android:inputType="textPersonName|textCapWords"
+            android:maxLength="100"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:textColor="@color/black"
+            android:textColorHint="@color/hint_text"
+            android:textSize="16sp" />
+
+        <FrameLayout style="@style/NewEmployeeField" android:background="@drawable/bg_input_rounded">
+            <Spinner
+                android:id="@+id/spNewGender"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </FrameLayout>
+
+        <FrameLayout style="@style/NewEmployeeField" android:background="@drawable/bg_input_rounded">
+            <Spinner
+                android:id="@+id/spNewDepartment"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </FrameLayout>
+
+        <FrameLayout style="@style/NewEmployeeField" android:background="@drawable/bg_input_rounded">
+            <Spinner
+                android:id="@+id/spNewDesignation"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/ivNewFace"
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:contentDescription="Captured face"
+                android:scaleType="centerCrop"
+                android:src="@drawable/ic_person" />
+
+            <Button
+                android:id="@+id/btnNewCapture"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:backgroundTint="@color/toolbar_dark_blue"
+                android:text="Capture Face"
+                android:textColor="@color/white" />
+        </LinearLayout>
+
+        <!-- Always takes its space so the form does not jump -->
+        <TextView
+            android:id="@+id/tvNewStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minLines="2"
+            android:textColor="#C62828"
+            android:textSize="13sp" />
+    </LinearLayout>
+</ScrollView>

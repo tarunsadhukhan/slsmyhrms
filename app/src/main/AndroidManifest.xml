@@ -79,6 +79,7 @@
 
         <activity
             android:name=".OnBoardingActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false" />
 
         <activity
@@ -148,6 +149,7 @@
         <activity
             android:name=".LeaveEntryActivity"
             android:exported="false" />
+
 
         <activity
             android:name=".CanteenEntryActivity"

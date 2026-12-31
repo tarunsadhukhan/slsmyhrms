@@ -18,7 +18,10 @@ import com.example.slsHrms.face.FacePrefs
 import com.example.slsHrms.face.FaceEngine
 import com.example.slsHrms.face.FaceFrameAnalyzer
 import com.example.slsHrms.face.FaceGallery
+import com.example.slsHrms.api.RestrictionInfo
 import com.example.slsHrms.face.FaceOverlayView
+import com.example.slsHrms.face.Liveness
+import com.example.slsHrms.sync.EmployeeRestrictions
 import com.example.slsHrms.sync.OfflinePhotoStore
 import com.google.mlkit.vision.face.Face
 import java.io.ByteArrayOutputStream
@@ -42,6 +45,8 @@ class FaceValidateActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_BRANCH_ID = "BRANCH_ID"
         const val EXTRA_CO_ID = "CO_ID"
+        /** Attendance date (yyyy-MM-dd) the blacklist / suspension check applies to; default today. */
+        const val EXTRA_DATE = "ATTENDANCE_DATE"
         const val EXTRA_EMP_CODE = "EMP_CODE"
         const val EXTRA_EMP_NAME = "EMP_NAME"
 
@@ -50,6 +55,14 @@ class FaceValidateActivity : AppCompatActivity() {
         const val EXTRA_MATCHED_OFFLINE = "MATCHED_OFFLINE"
         const val EXTRA_PHOTO_PATH = "PHOTO_PATH"
         const val EXTRA_CONFIDENCE = "CONFIDENCE"
+
+        /**
+         * Capture only: no matching here, just hand back one JPEG ([EXTRA_PHOTO_PATH])
+         * of a face that blinked. The caller then identifies it.
+         */
+        const val EXTRA_CAPTURE_ONLY = "CAPTURE_ONLY"
+        /** Scan mode: nobody is accepted until they blink. Capture-only always asks. */
+        const val EXTRA_REQUIRE_BLINK = "REQUIRE_BLINK"
 
         // ponytail: two consecutive ACCEPT frames on the same person before we
         // return — a single frame can flicker onto a look-alike.
@@ -63,6 +76,10 @@ class FaceValidateActivity : AppCompatActivity() {
     private lateinit var executor: ExecutorService
     private var analyzer: FaceFrameAnalyzer? = null
     private var branchId = 0
+    private var attendanceDate = ""
+    private var captureOnly = false
+    private var requireBlink = false
+    private val liveness = Liveness()
 
     // Set the instant we decide on a result, so later frames are ignored.
     private val done = AtomicBoolean(false)
@@ -88,6 +105,10 @@ class FaceValidateActivity : AppCompatActivity() {
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         branchId = intent.getIntExtra(EXTRA_BRANCH_ID, 0)
+        attendanceDate = intent.getStringExtra(EXTRA_DATE)
+            ?: java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        captureOnly = intent.getBooleanExtra(EXTRA_CAPTURE_ONLY, false)
+        requireBlink = intent.getBooleanExtra(EXTRA_REQUIRE_BLINK, false)
         executor = Executors.newSingleThreadExecutor()
 
         binding.btnClose.setOnClickListener {
@@ -100,7 +121,7 @@ class FaceValidateActivity : AppCompatActivity() {
         }
         binding.btnSettings.setOnClickListener { showSettings() }
 
-        if (!FaceEngine.isAvailable(this)) {
+        if (!captureOnly && !FaceEngine.isAvailable(this)) {
             Toast.makeText(this, "Face model missing on this build — use manual entry", Toast.LENGTH_LONG).show()
             setResult(RESULT_CANCELED)
             finish()
@@ -109,7 +130,8 @@ class FaceValidateActivity : AppCompatActivity() {
 
         // Room count: off the UI thread. An empty gallery is not fatal — the
         // operator can still see the camera, but nothing will ever match.
-        executor.execute {
+        if (captureOnly) binding.tvStatus.text = "Look at the camera and blink"
+        else executor.execute {
             val enrolled = FaceGallery.countFor(this, branchId)
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
@@ -147,11 +169,17 @@ class FaceValidateActivity : AppCompatActivity() {
         if (faces.isEmpty()) {
             binding.overlay.clear()
             lastEbId = -1; acceptStreak = 0; reviewStreak = 0
+            liveness.reset()
             return
         }
 
         // Every face gets a box; only the person in front (biggest face) can decide.
         val largest = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+        if (captureOnly) {
+            largest?.let { captureLive(frame, it) }
+            return
+        }
+        val alive = !requireBlink || (largest != null && liveness.update(largest))
         var decision: FaceGallery.Match? = null
         val boxes = ArrayList<FaceOverlayView.Box>(faces.size)
 
@@ -169,8 +197,10 @@ class FaceValidateActivity : AppCompatActivity() {
             }
             val match = FaceGallery.match(this, branchId, embedding)
             val score = match?.let { String.format("%.2f", it.similarity) }
+            val blocked = match?.takeIf { it.verdict == FaceGallery.Verdict.ACCEPT }?.let { restrictionFor(it) }
             boxes.add(
-                when (match?.verdict) {
+                if (blocked != null) FaceOverlayView.Box(box, "${match.empName}  ${blocked.title.uppercase()}", false)
+                else when (match?.verdict) {
                     FaceGallery.Verdict.ACCEPT -> FaceOverlayView.Box(box, "${match.empName}  $score", true)
                     FaceGallery.Verdict.REVIEW -> FaceOverlayView.Box(box, "${match.empName}?  $score", false)
                     else -> FaceOverlayView.Box(box, "UNKNOWN", false)
@@ -179,7 +209,58 @@ class FaceValidateActivity : AppCompatActivity() {
             if (face === largest) decision = match
         }
         binding.overlay.setResults(frame.width, frame.height, boxes)
+        if (!alive) {
+            lastEbId = -1; acceptStreak = 0; reviewStreak = 0
+            runOnUiThread { binding.tvStatus.text = "Blink to confirm — photos are not accepted" }
+            return
+        }
         decide(decision, frame)
+    }
+
+    /** Capture-only mode, analysis thread: hand back one frame of a face that blinked. */
+    private fun captureLive(frame: Bitmap, face: Face) {
+        val alive = liveness.update(face)
+        val usable = FaceEngine.isUsable(face, frame.width)
+        val label = if (!usable) "Come closer" else liveness.prompt()
+        binding.overlay.setResults(
+            frame.width, frame.height,
+            listOf(FaceOverlayView.Box(face.boundingBox, label, usable && alive))
+        )
+        if (!usable || !alive) {
+            acceptStreak = 0
+            runOnUiThread {
+                binding.tvStatus.text = if (!usable) "Move closer and face the camera"
+                    else "Blink to confirm — photos are not accepted"
+            }
+            return
+        }
+        if (++acceptStreak >= CONFIRM_FRAMES && done.compareAndSet(false, true)) {
+            analyzer?.paused = true
+            val photo = OfflinePhotoStore.write(this, toJpegBytes(frame))
+            runOnUiThread {
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_PHOTO_PATH, photo))
+                finish()
+            }
+        }
+    }
+
+    /** Analysis thread only — the list may have to come from Room. */
+    private fun restrictionFor(match: FaceGallery.Match): RestrictionInfo? =
+        EmployeeRestrictions.find(this, branchId, match.empCode, attendanceDate)
+
+    /** Blacklisted / suspended: say so and go back without a result. */
+    private fun showRestricted(match: FaceGallery.Match, info: RestrictionInfo, photoPath: String?) {
+        OfflinePhotoStore.delete(photoPath)
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this)
+            .setTitle("⛔ ${info.title}")
+            .setMessage("${match.empName} (${match.empCode})\n\n${info.message}\n\nAttendance cannot be marked.")
+            .setCancelable(false)
+            .setPositiveButton("OK") { _, _ ->
+                setResult(RESULT_CANCELED)
+                finish()
+            }
+            .show()
     }
 
     /** Streak logic for the face in front; fires the result exactly once. */
@@ -208,6 +289,11 @@ class FaceValidateActivity : AppCompatActivity() {
             acceptStreak++; reviewStreak = 0
             if (acceptStreak >= CONFIRM_FRAMES && done.compareAndSet(false, true)) {
                 analyzer?.paused = true
+                val blocked = restrictionFor(match)
+                if (blocked != null) {
+                    runOnUiThread { showRestricted(match, blocked, null) }
+                    return
+                }
                 val photo = OfflinePhotoStore.write(this, toJpegBytes(frame))
                 runOnUiThread { returnResult(match, photo) }
             }
@@ -216,13 +302,14 @@ class FaceValidateActivity : AppCompatActivity() {
             if (reviewStreak >= REVIEW_FRAMES && done.compareAndSet(false, true)) {
                 analyzer?.paused = true
                 val photo = OfflinePhotoStore.write(this, toJpegBytes(frame))
-                runOnUiThread { confirmLowConfidence(match, photo) }
+                val blocked = restrictionFor(match)
+                runOnUiThread { confirmLowConfidence(match, photo, blocked) }
             }
         }
     }
 
     /** Borderline score: one tap from the operator instead of a silent guess. */
-    private fun confirmLowConfidence(match: FaceGallery.Match, photoPath: String?) {
+    private fun confirmLowConfidence(match: FaceGallery.Match, photoPath: String?, blocked: RestrictionInfo?) {
         if (isFinishing || isDestroyed) return
         AlertDialog.Builder(this)
             .setTitle("Confirm employee")
@@ -233,10 +320,14 @@ class FaceValidateActivity : AppCompatActivity() {
                     "Is this the right person?"
             )
             .setCancelable(false)
-            .setPositiveButton("Yes") { _, _ -> returnResult(match, photoPath) }
+            .setPositiveButton("Yes") { _, _ ->
+                if (blocked != null) showRestricted(match, blocked, photoPath)
+                else returnResult(match, photoPath)
+            }
             .setNegativeButton("No") { _, _ ->
                 OfflinePhotoStore.delete(photoPath)
                 lastEbId = -1; acceptStreak = 0; reviewStreak = 0
+                liveness.reset()
                 done.set(false)
                 analyzer?.paused = false
             }

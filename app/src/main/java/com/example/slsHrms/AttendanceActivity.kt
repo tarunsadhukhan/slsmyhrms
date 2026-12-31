@@ -36,7 +36,10 @@ import com.example.slsHrms.api.RetrofitClient
 import com.example.slsHrms.api.Shift
 import com.example.slsHrms.api.ShiftResponse
 import com.example.slsHrms.databinding.ActivityAttendanceBinding
+import com.example.slsHrms.api.RestrictionInfo
+import com.example.slsHrms.face.FaceEngine
 import com.example.slsHrms.face.FaceGallery
+import com.example.slsHrms.sync.EmployeeRestrictions
 import com.example.slsHrms.local.LastEntryStore
 import com.example.slsHrms.sync.Connectivity
 import com.example.slsHrms.sync.OfflineEmployees
@@ -61,6 +64,17 @@ import java.util.Locale
 
 class AttendanceActivity : AppCompatActivity() {
 
+    companion object {
+        /** Screen title, when opened from a menu other than Attendance. */
+        const val EXTRA_TITLE = "TITLE"
+        /** Camera button uses the live camera, not the phone's camera app; it and the face scan need a blink. */
+        const val EXTRA_LIVE_CAPTURE = "LIVE_CAPTURE"
+        /** Date and spell follow the clock (active spells only) and cannot be edited. */
+        const val EXTRA_CURRENT_SPELL = "CURRENT_SPELL"
+    }
+
+    private val currentSpellMode by lazy { intent.getBooleanExtra(EXTRA_CURRENT_SPELL, false) }
+
     private lateinit var binding: ActivityAttendanceBinding
     private val calendar = Calendar.getInstance()
 
@@ -84,6 +98,8 @@ class AttendanceActivity : AppCompatActivity() {
     // allowed), anything else = unpaid leave (Submit disabled).
     private var verifiedEbId: Int? = null
     private var leavePayable: String? = null
+    // Blacklist / suspension covering the selected date; blocks Submit.
+    private var restriction: RestrictionInfo? = null
     private var selectedCompanyId: Int = 0
     private var selectedBranchId: Int = 0
 
@@ -143,6 +159,25 @@ class AttendanceActivity : AppCompatActivity() {
             }.start()
         } else {
             Toast.makeText(this, "Photo capture cancelled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Attendance (R): the photo comes from the live camera, only after a blink. */
+    private val liveCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val path = result.data?.getStringExtra(FaceValidateActivity.EXTRA_PHOTO_PATH)
+        val jpeg = path?.let { OfflinePhotoStore.read(this, it) }
+        OfflinePhotoStore.delete(path)
+        if (jpeg == null) {
+            Toast.makeText(this, "Capture failed, try again", Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        // Already a small camera frame: nothing to resize or rotate.
+        AndroidBase64.encodeToString(jpeg, AndroidBase64.NO_WRAP).let {
+            capturedBase64 = it
+            identifyFace(it)
         }
     }
 
@@ -215,35 +250,88 @@ class AttendanceActivity : AppCompatActivity() {
         if (result.resultCode == Activity.RESULT_OK) {
             val empCode = result.data?.getStringExtra(FaceValidateActivity.EXTRA_EMP_CODE).orEmpty()
             val empName = result.data?.getStringExtra(FaceValidateActivity.EXTRA_EMP_NAME).orEmpty()
-            if (empCode.isNotEmpty()) {
-                binding.etEmployeeCode.setText(empCode)
-                if (empName.isNotEmpty()) {
-                    binding.tvEmployeeName.text = "Employee: $empName"
-                    binding.cardEmployeeInfo.visibility = View.VISIBLE
-                }
-                // Enrich with photo + defaults and confirm verification.
-                lookupEmployeeByCode(empCode)
-                // Mark this as a live face-validated identity (4th button) AFTER
-                // setText above, whose TextWatcher would otherwise clear the flag.
-                // Attendance submitted now is recorded with source "Face".
-                faceValidated = true
+            if (empCode.isNotEmpty()) acceptDeviceMatch(
+                empCode, empName,
+                result.data?.getStringExtra(FaceValidateActivity.EXTRA_PHOTO_PATH),
+                result.data?.getDoubleExtra(FaceValidateActivity.EXTRA_CONFIDENCE, 0.0) ?: 0.0,
+                result.data?.getBooleanExtra(FaceValidateActivity.EXTRA_MATCHED_OFFLINE, false) == true
+            )
+        }
+    }
 
-                // An offline match is provisional: carry the capture and the
-                // score through to submit so the server can re-verify with dlib.
-                OfflinePhotoStore.delete(offlinePhotoPath)
-                matchedOffline = result.data?.getBooleanExtra(
-                    FaceValidateActivity.EXTRA_MATCHED_OFFLINE, false
-                ) == true
-                offlinePhotoPath =
-                    result.data?.getStringExtra(FaceValidateActivity.EXTRA_PHOTO_PATH)
-                offlineConfidence =
-                    result.data?.getDoubleExtra(FaceValidateActivity.EXTRA_CONFIDENCE, 0.0) ?: 0.0
-                if (matchedOffline) {
-                    binding.tvEmployeeName.text =
-                        "Employee: $empName  ·  face matched on device, server re-verifies"
+    /** Someone recognised by the on-device matcher: fill the code and verify it like a manual ✓,
+     *  which also shows a blacklist / suspension. */
+    private fun acceptDeviceMatch(
+        empCode: String, empName: String, photoPath: String?, confidence: Double, onDevice: Boolean = true
+    ) {
+        binding.etEmployeeCode.setText(empCode)     // its watcher drops the previous person's state
+        if (empName.isNotEmpty()) {
+            binding.tvEmployeeName.text = "Employee: $empName"
+            binding.cardEmployeeInfo.visibility = View.VISIBLE
+        }
+        // Enrich with photo + defaults and confirm verification.
+        lookupEmployeeByCode(empCode)
+        // Live face-validated identity: recorded with source "Face". Set AFTER setText above.
+        faceValidated = true
+
+        // A device match is provisional: carry the capture and the score
+        // through to submit so the server can re-verify with dlib.
+        OfflinePhotoStore.delete(offlinePhotoPath)
+        matchedOffline = onDevice
+        offlinePhotoPath = photoPath
+        offlineConfidence = confidence
+        if (matchedOffline) {
+            binding.tvEmployeeName.text =
+                "Employee: $empName  ·  face matched on device, server re-verifies"
+        }
+    }
+
+    /**
+     * The server did not recognise the photo (its check is strict about light and
+     * angle): try the on-device matcher, with the live scan's own thresholds.
+     */
+    private fun matchOnDevice(base64Image: String, notMatched: String) {
+        capturedBase64 = null       // nobody matched it, so Submit must not send it
+        binding.progressBar.visibility = View.VISIBLE
+        binding.btnCamera.isEnabled = false
+        kotlin.concurrent.thread {
+            val jpeg = AndroidBase64.decode(base64Image, AndroidBase64.NO_WRAP)
+            val match = runCatching {
+                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                    ?.let { FaceEngine.embedPhoto(this, it) }
+                    ?.let { FaceGallery.match(this, selectedBranchId, it) }
+            }.onFailure { android.util.Log.w("FACE_MATCH", "device match failed", it) }.getOrNull()
+            android.util.Log.d("FACE_MATCH", "photo: ${match?.verdict} ${match?.empCode} sim=${match?.similarity}")
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                binding.progressBar.visibility = View.GONE
+                binding.btnCamera.isEnabled = true
+                val accept = {
+                    acceptDeviceMatch(match!!.empCode, match.empName,
+                        OfflinePhotoStore.write(this, jpeg), match.confidencePct)
+                }
+                when (match?.verdict) {
+                    FaceGallery.Verdict.ACCEPT -> accept()
+                    FaceGallery.Verdict.REVIEW -> androidx.appcompat.app.AlertDialog.Builder(this)
+                        .setTitle("Confirm employee")
+                        .setMessage("Matched with low confidence.\n\n${match.empName} (${match.empCode})\n\n" +
+                            "Is this the right person?")
+                        .setCancelable(false)
+                        .setPositiveButton("Yes") { _, _ -> accept() }
+                        .setNegativeButton("No") { _, _ -> showNotMatched(notMatched) }
+                        .show()
+                    else -> showNotMatched(notMatched)
                 }
             }
         }
+    }
+
+    private fun showNotMatched(reason: String) {
+        isEmployeeVerified = false
+        binding.tvEmployeeName.text = "⚠ $reason"
+        binding.cardEmployeeInfo.visibility = View.VISIBLE
+        binding.ivEmployeePhoto.setImageResource(R.drawable.ic_person)
+        Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
     }
 
     // ── Permission launcher ──────────────────────────────────────
@@ -283,6 +371,7 @@ class AttendanceActivity : AppCompatActivity() {
 
         selectedCompanyId = intent.getIntExtra("CO_ID", 0)
         selectedBranchId  = intent.getIntExtra("BRANCH_ID", 0)
+        EmployeeRestrictions.refresh(this, selectedBranchId)
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         ensureLocationPermission()
@@ -304,6 +393,7 @@ class AttendanceActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (hasLocationPermission()) startLocationUpdates()
+        selectRunningSpell()
     }
 
     override fun onPause() {
@@ -376,6 +466,7 @@ class AttendanceActivity : AppCompatActivity() {
         String.format(Locale.US, "%.6f,%.6f", loc.latitude, loc.longitude)
 
     private fun setupToolbar() {
+        intent.getStringExtra(EXTRA_TITLE)?.let { binding.tvToolbarTitle.text = it }
         setSupportActionBar(binding.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         supportActionBar?.setDisplayShowTitleEnabled(false)
@@ -388,6 +479,7 @@ class AttendanceActivity : AppCompatActivity() {
 
     private fun setupDate() {
         updateDateDisplay()
+        if (currentSpellMode) return        // set by the running spell, never by hand
 
         binding.tvDate.setOnClickListener {
             showDatePicker()
@@ -414,6 +506,42 @@ class AttendanceActivity : AppCompatActivity() {
         // Disable all future dates
         dialog.datePicker.maxDate = System.currentTimeMillis()
         dialog.show()
+    }
+
+    private fun minuteOfDay(): Int = Calendar.getInstance().run {
+        get(Calendar.HOUR_OF_DAY) * 60 + get(Calendar.MINUTE)
+    }
+
+    /**
+     * Attendance (R): put the form on the spell running now, and with it the date.
+     * Returns true when that moved the form to another spell. Should no spell cover
+     * this hour, the list stays open for the operator to choose.
+     */
+    private fun selectRunningSpell(): Boolean {
+        if (!currentSpellMode || shifts.isEmpty()) return false
+        val now = minuteOfDay()
+        val pos = shifts.indexOfFirst {
+            SpellWindow.covers(it.startTime, it.endTime, it.isOvernight == 1, now)
+        }
+        binding.spinnerShift.isEnabled = pos < 0
+        if (pos < 0) return false
+        val moved = binding.spinnerShift.selectedItemPosition != pos
+        val before = selectedDate()
+        if (moved) binding.spinnerShift.setSelection(pos)
+        applySpellDate(shifts[pos])
+        return moved || selectedDate() != before
+    }
+
+    /** Attendance (R): today, or yesterday for the C spell once midnight has passed. */
+    private fun applySpellDate(shift: Shift) {
+        if (!currentSpellMode) return
+        val before = selectedDate()
+        calendar.timeInMillis = System.currentTimeMillis()
+        calendar.add(Calendar.DAY_OF_MONTH, SpellWindow.dayOffset(
+            shift.startTime, shift.endTime, shift.isOvernight == 1, minuteOfDay()))
+        updateDateDisplay()
+        // Leave and suspension are per date.
+        if (selectedDate() != before) checkLeaveStatus()
     }
 
     private fun updateDateDisplay() {
@@ -521,7 +649,8 @@ class AttendanceActivity : AppCompatActivity() {
         ).enqueue(object : Callback<ShiftResponse> {
             override fun onResponse(call: Call<ShiftResponse>, response: Response<ShiftResponse>) {
                 if (response.isSuccessful) {
-                    val data = response.body()?.shifts ?: emptyList()
+                    val data = response.body()?.shifts.orEmpty()
+                        .filter { !currentSpellMode || it.active != 0 }
                     shifts.clear()
                     shifts.addAll(data)
 
@@ -545,6 +674,7 @@ class AttendanceActivity : AppCompatActivity() {
                                 binding.etShiftHours.setText(String.format(Locale.US, "%.2f", shiftHours))
                                 // Auto-fill working hours to match shift hours
                                 binding.etWorkingHours.setText(String.format(Locale.US, "%.2f", shiftHours))
+                                applySpellDate(selectedShift)
                             }
                         }
                         
@@ -561,6 +691,7 @@ class AttendanceActivity : AppCompatActivity() {
                         // Auto-fill working hours to match shift hours
                         binding.etWorkingHours.setText(String.format(Locale.US, "%.2f", shiftHours))
                     }
+                    selectRunningSpell()
                 } else {
                     Toast.makeText(this@AttendanceActivity, "Failed to load shifts", Toast.LENGTH_SHORT).show()
                 }
@@ -654,11 +785,15 @@ class AttendanceActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 isEmployeeVerified = false
-                // Editing the code by hand drops any prior live face-validation.
+                // Editing the code by hand drops any prior face match or photo, or
+                // Submit would save the person in the photo instead of this code.
                 faceValidated = false
+                matchedOffline = false
+                capturedBase64 = null
                 // ...and any leave restriction for the previous employee.
                 verifiedEbId = null
                 leavePayable = null
+                restriction = null
                 binding.btnSubmit.isEnabled = true
                 // ...and any last-worked defaults from the previous employee.
                 lastWorkedDeptId = null
@@ -697,6 +832,7 @@ class AttendanceActivity : AppCompatActivity() {
         // employee's leave restriction (or lack of it).
         verifiedEbId = null
         leavePayable = null
+        restriction = null
         binding.btnSubmit.isEnabled = true
 
         // No network: the lookup endpoint cannot answer and blocking Submit here
@@ -778,9 +914,17 @@ class AttendanceActivity : AppCompatActivity() {
                         // 4xx bodies live in errorBody(): a 403 here carries the
                         // reason ("… is in HR status OPEN — not eligible"), which
                         // matters when the face was just recognised on the device.
-                        val reason = response.errorBody()?.string()?.let { extractErrorMessage(it) }
+                        val errorText = response.errorBody()?.string()
+                        val reason = errorText?.let { extractErrorMessage(it) }
                             ?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("<") }
                         isEmployeeVerified = false
+                        // Blacklisted in HR: not JOINED any more, so the lookup
+                        // itself is refused — with the restriction attached.
+                        runCatching {
+                            com.google.gson.JsonParser.parseString(errorText).asJsonObject
+                                .getAsJsonObject("restriction")
+                                ?.let { com.google.gson.Gson().fromJson(it, RestrictionInfo::class.java) }
+                        }.getOrNull()?.let { applyRestriction(it) }
                         binding.tvEmployeeName.text = when {
                             reason != null -> "⚠ $reason"
                             faceValidated -> "⚠ $empCode recognised by face but not accepted by the server for attendance"
@@ -825,6 +969,8 @@ class AttendanceActivity : AppCompatActivity() {
         Toast.makeText(this, "Offline — will be verified when the network returns",
             Toast.LENGTH_SHORT).show()
 
+        checkLocalRestriction(empCode)
+
         // The gallery lookup touches the local DB, so it cannot run here.
         kotlin.concurrent.thread {
             val known = FaceGallery.lookupByCode(this, selectedBranchId, empCode)
@@ -849,12 +995,15 @@ class AttendanceActivity : AppCompatActivity() {
                 when {
                     name != null -> {
                         known?.let { verifiedEbId = it.first }
-                        binding.tvEmployeeName.text = "Employee: $name  ·  offline"
+                        // Do not write over a blacklist / suspension message.
+                        if (restriction == null) binding.tvEmployeeName.text = "Employee: $name  ·  offline"
                     }
                     // We hold the downloaded list and this code is not in it:
                     // that is a typo, not a sync gap. Say so and block Submit,
                     // rather than queueing a punch the server will only reject
                     // hours later when nobody is standing at the gate.
+                    // (Blacklisted in HR: not in that list either, and already said so.)
+                    directory != null && restriction != null -> isEmployeeVerified = false
                     directory != null -> {
                         isEmployeeVerified = false
                         binding.tvEmployeeName.text =
@@ -890,8 +1039,13 @@ class AttendanceActivity : AppCompatActivity() {
     // (enforced in the Submit validation). The server re-checks on save.
 
     private fun checkLeaveStatus() {
-        val ebId = verifiedEbId ?: return
-        val date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(calendar.time)
+        val empCode = binding.etEmployeeCode.text.toString().trim()
+        val ebId = verifiedEbId ?: run {
+            // Accepted offline by code alone: the downloaded list is all we have.
+            if (isEmployeeVerified) checkLocalRestriction(empCode)
+            return
+        }
+        val date = selectedDate()
         RetrofitClient.getApiService(this).getAttendanceLeaveStatus(ebId, date)
             .enqueue(object : Callback<com.example.slsHrms.api.LeaveStatusResponse> {
                 override fun onResponse(
@@ -899,17 +1053,57 @@ class AttendanceActivity : AppCompatActivity() {
                     response: Response<com.example.slsHrms.api.LeaveStatusResponse>
                 ) {
                     // Ignore a late response for a different employee.
-                    if (ebId != verifiedEbId) return
+                    // ...or for a date that has been changed since.
+                    if (ebId != verifiedEbId || date != selectedDate()) return
                     val data = response.body()?.data
+                    if (data?.restriction != null) {
+                        applyRestriction(data.restriction)
+                        return
+                    }
+                    restriction = null
                     applyLeaveStatus(data?.onLeave == true, data?.payable)
                 }
 
                 override fun onFailure(call: Call<com.example.slsHrms.api.LeaveStatusResponse>, t: Throwable) {
                     // Don't block on a network hiccup — the server enforces
                     // the same rule again on save.
-                    if (ebId == verifiedEbId) applyLeaveStatus(false, null)
+                    if (ebId == verifiedEbId) {
+                        applyLeaveStatus(false, null)
+                        checkLocalRestriction(empCode)
+                    }
                 }
             })
+    }
+
+    private fun selectedDate(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.time)
+
+    /** Blacklisted / suspended on the selected date: tell the operator, block Submit. */
+    private fun applyRestriction(info: RestrictionInfo) {
+        restriction = info
+        binding.btnSubmit.isEnabled = false
+        binding.tvEmployeeName.text = "⚠ ${info.message}"
+        binding.cardEmployeeInfo.visibility = View.VISIBLE
+        showAlert(info.title, "${info.message}\n\nAttendance cannot be marked.")
+    }
+
+    /** The same check against the list on this device, for when there is no server. */
+    private fun checkLocalRestriction(empCode: String) {
+        val date = selectedDate()
+        kotlin.concurrent.thread {
+            val info = EmployeeRestrictions.find(this, selectedBranchId, empCode, date)
+            runOnUiThread {
+                // Ignore the answer once the employee or the date has changed.
+                if (isFinishing || date != selectedDate() ||
+                    empCode != binding.etEmployeeCode.text.toString().trim()
+                ) return@runOnUiThread
+                if (info != null) applyRestriction(info)
+                else if (restriction != null) {
+                    restriction = null
+                    binding.btnSubmit.isEnabled = true
+                }
+            }
+        }
     }
 
     private fun applyLeaveStatus(onLeave: Boolean, payable: String?) {
@@ -1019,6 +1213,7 @@ class AttendanceActivity : AppCompatActivity() {
 
     private fun setupFaceValidateButton() {
         binding.btnFaceValidate.setOnClickListener {
+            selectRunningSpell()
             // Face matching is scoped to the branch selected on the dashboard.
             if (selectedBranchId <= 0) {
                 Toast.makeText(this, "Please select a branch first", Toast.LENGTH_SHORT).show()
@@ -1027,6 +1222,9 @@ class AttendanceActivity : AppCompatActivity() {
             val intent = Intent(this, FaceValidateActivity::class.java).apply {
                 putExtra(FaceValidateActivity.EXTRA_BRANCH_ID, selectedBranchId)
                 putExtra(FaceValidateActivity.EXTRA_CO_ID, selectedCompanyId)
+                putExtra(FaceValidateActivity.EXTRA_DATE, selectedDate())
+                putExtra(FaceValidateActivity.EXTRA_REQUIRE_BLINK,
+                    this@AttendanceActivity.intent.getBooleanExtra(EXTRA_LIVE_CAPTURE, false))
             }
             faceValidateLauncher.launch(intent)
         }
@@ -1036,13 +1234,21 @@ class AttendanceActivity : AppCompatActivity() {
 
     private fun setupCameraButton() {
         binding.btnCamera.setOnClickListener {
+            selectRunningSpell()
             // Face matching is scoped to the branch selected on the dashboard.
             // Without a branch we can't validate the face, so block the capture.
             if (selectedBranchId <= 0) {
                 Toast.makeText(this, "Please select a branch first", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            if (intent.getBooleanExtra(EXTRA_LIVE_CAPTURE, false)) {
+                liveCaptureLauncher.launch(
+                    Intent(this, FaceValidateActivity::class.java)
+                        .putExtra(FaceValidateActivity.EXTRA_BRANCH_ID, selectedBranchId)
+                        .putExtra(FaceValidateActivity.EXTRA_CO_ID, selectedCompanyId)
+                        .putExtra(FaceValidateActivity.EXTRA_CAPTURE_ONLY, true)
+                )
+            } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED
             ) {
                 openCamera()
@@ -1094,6 +1300,7 @@ class AttendanceActivity : AppCompatActivity() {
                             // setText fires the TextWatcher, which resets the
                             // leave/verified state — set these AFTER it.
                             binding.etEmployeeCode.setText(result.empCode ?: "")
+                            capturedBase64 = base64Image
                             isEmployeeVerified = true
                             verifiedEbId = result.ebId
                             checkLeaveStatus()
@@ -1126,30 +1333,21 @@ class AttendanceActivity : AppCompatActivity() {
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
+                    } else if (response.code() == 401) {
+                        matchOnDevice(base64Image,
+                            "Face not recognised. Take the photo again in good light, or enter the employee code.")
                     } else {
-                        isEmployeeVerified = false
-                        binding.tvEmployeeName.text = "⚠ Recognition failed"
-                        binding.cardEmployeeInfo.visibility = View.VISIBLE
-                        binding.ivEmployeePhoto.setImageResource(R.drawable.ic_person)
-                        Toast.makeText(
-                            this@AttendanceActivity,
-                            "Recognition failed: ${response.message()}",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        capturedBase64 = null
+                        showNotMatched(
+                            response.errorBody()?.string()?.let { extractErrorMessage(it) }
+                                ?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("<") }
+                                ?: "Recognition failed (HTTP ${response.code()})"
+                        )
                     }
                 }
 
                 override fun onFailure(call: Call<FaceRecognitionResponse>, t: Throwable) {
-                    binding.progressBar.visibility = View.GONE
-                    binding.btnCamera.isEnabled = true
-                    binding.tvEmployeeName.text = "⚠ Network error"
-                    binding.cardEmployeeInfo.visibility = View.VISIBLE
-                    binding.ivEmployeePhoto.setImageResource(R.drawable.ic_person)
-                    Toast.makeText(
-                        this@AttendanceActivity,
-                        "Network error: ${t.localizedMessage}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    matchOnDevice(base64Image, "Network error, and the face was not recognised on this phone.")
                 }
             })
     }
@@ -1315,6 +1513,12 @@ class AttendanceActivity : AppCompatActivity() {
             val workingHoursStr = binding.etWorkingHours.text.toString().trim()
             val idleHoursStr = binding.etIdleHours.text.toString().trim()
 
+            // 0. Blacklisted / suspended on this date — the server refuses it too.
+            restriction?.let {
+                applyRestriction(it)
+                return@setOnClickListener
+            }
+
             // 1. Valid employee code (not needed for face mode)
             if (capturedBase64 == null) {
                 // Manual mode — employee code required and must be verified
@@ -1350,6 +1554,17 @@ class AttendanceActivity : AppCompatActivity() {
             // 3. Shift must be selected
             if (shifts.isEmpty() || shiftPos < 0) {
                 Toast.makeText(this, "Please select a shift", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            // 3a. Attendance (R): the spell changed while this entry was open.
+            if (selectRunningSpell()) {
+                showAlert(
+                    "Spell Changed",
+                    "The running spell is now ${shifts[binding.spinnerShift.selectedItemPosition].name} " +
+                        "(${binding.tvDate.text}). Check the entry and press Submit again.",
+                    AlertType.WARNING
+                )
                 return@setOnClickListener
             }
 

@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One spreadsheet row. Column weights must match the header in activity_canteen_entry.xml. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="44dp"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="#FFFFFF"
+    android:paddingStart="4dp"
+    android:paddingEnd="4dp">
+
+    <EditText
+        android:id="@+id/etEbNo"
+        android:layout_width="0dp"
+        android:layout_height="36dp"
+        android:layout_weight="1.2"
+        android:background="@drawable/bg_input_rounded_light"
+        android:hint="EB No"
+        android:imeOptions="actionNext"
+        android:inputType="text"
+        android:maxLines="1"
+        android:paddingStart="6dp"
+        android:paddingEnd="4dp"
+        android:textColor="#000000"
+        android:textColorHint="#AAAAAA"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/tvName"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="2.2"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:paddingStart="6dp"
+        android:paddingEnd="4dp"
+        android:textColor="#222222"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etMeals"
+        android:layout_width="0dp"
+        android:layout_height="36dp"
+        android:layout_weight="0.9"
+        android:background="@drawable/bg_input_rounded_light"
+        android:gravity="center"
+        android:hint="0"
+        android:imeOptions="actionDone"
+        android:inputType="number"
+        android:maxLength="3"
+        android:textColor="#000000"
+        android:textColorHint="#AAAAAA"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/tvRate"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="0.8"
+        android:gravity="center"
+        android:textColor="#555555"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/tvAmount"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:gravity="end"
+        android:paddingEnd="4dp"
+        android:textColor="#1B5E20"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <ImageView
+        android:id="@+id/btnSave"
+        android:layout_width="0dp"
+        android:layout_height="34dp"
+        android:layout_weight="0.8"
+        android:padding="6dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:src="@drawable/ic_save"
+        app:tint="#1565C0"
+        android:contentDescription="Save row" />
+</LinearLayout>

@@ -10,6 +10,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import android.content.Intent
 import android.graphics.BitmapFactory
+import com.example.slsHrms.api.NewEmployeeInfo
 import com.example.slsHrms.api.OnBoardingRegisterRequest
 import com.example.slsHrms.api.OnBoardingRegisterResponse
 import com.example.slsHrms.api.OnBoardingEmployeeResponse
@@ -30,6 +31,9 @@ class OnBoardingActivity : AppCompatActivity() {
     // MobileFaceNet template averaged over the live samples FaceEnrollActivity
     // took — sent as embedding_mobile so the worker is matchable offline at once.
     private var capturedTemplate: FloatArray? = null
+    /** Open "Register New Employee" form; while set, a captured face belongs to it. */
+    private var newEmployee: NewEmployeeDialog? = null
+    private var newEmployeeName = ""
 
     companion object {
         /** Must match MOBILE_MODEL_VER in src/sync/routes.py (v2 = landmark crop). */
@@ -49,7 +53,14 @@ class OnBoardingActivity : AppCompatActivity() {
             Toast.makeText(this, "Face capture cancelled", Toast.LENGTH_SHORT).show()
             return@registerForActivityResult
         }
-        capturedBase64 = android.util.Base64.encodeToString(File(path).readBytes(), android.util.Base64.NO_WRAP)
+        val photoBase64 = android.util.Base64.encodeToString(File(path).readBytes(), android.util.Base64.NO_WRAP)
+        newEmployee?.let {
+            it.setFace(bmp, photoBase64, data.getFloatArrayExtra(FaceEnrollActivity.EXTRA_TEMPLATE),
+                data.getStringExtra(FaceEnrollActivity.EXTRA_DUPLICATE_OF),
+                data.getStringExtra(FaceEnrollActivity.EXTRA_DUPLICATE_CODE))
+            return@registerForActivityResult
+        }
+        capturedBase64 = photoBase64
         capturedTemplate = data.getFloatArrayExtra(FaceEnrollActivity.EXTRA_TEMPLATE)
         binding.ivFacePreview.setImageBitmap(bmp)
         binding.ivFacePreview.visibility = View.VISIBLE
@@ -76,6 +87,72 @@ class OnBoardingActivity : AppCompatActivity() {
         setupSearchButton()
         setupCaptureButton()
         setupRegisterButton()
+        setupNewButton()
+    }
+
+    override fun onDestroy() {
+        newEmployee?.dismiss()
+        super.onDestroy()
+    }
+
+    // ── New employee ─────────────────────────────────────────────
+
+    /** Hidden only when the server says this branch may not create from the app. */
+    private fun setupNewButton() {
+        if (branchId <= 0) return
+        fetchNewEmployeeInfo(
+            onInfo = { binding.btnNew.visibility = if (it?.allowed == true) View.VISIBLE else View.GONE },
+            onOffline = { binding.btnNew.visibility = View.VISIBLE }
+        )
+        binding.btnNew.setOnClickListener {
+            binding.btnNew.isEnabled = false
+            binding.progressBar.visibility = View.VISIBLE
+            fetchNewEmployeeInfo(
+                onInfo = { info ->
+                    newButtonReady()
+                    val code = info?.empCode
+                    if (info?.allowed == true && code != null) openNewEmployee(code)
+                    else showAlert("New Employee", info?.message
+                        ?: "New employees cannot be created from the app for this branch", AlertType.WARNING)
+                },
+                onOffline = {
+                    newButtonReady()
+                    showAlert("No Connection", "A new employee can only be created online, " +
+                        "because the server gives the EB No.", AlertType.WARNING)
+                }
+            )
+        }
+    }
+
+    private fun newButtonReady() {
+        binding.btnNew.isEnabled = true
+        binding.progressBar.visibility = View.GONE
+    }
+
+    private fun fetchNewEmployeeInfo(onInfo: (NewEmployeeInfo?) -> Unit, onOffline: () -> Unit) {
+        RetrofitClient.getApiService(this).getNewEmployeeInfo(branchId)
+            .enqueue(object : Callback<NewEmployeeInfo> {
+                override fun onResponse(call: Call<NewEmployeeInfo>, response: Response<NewEmployeeInfo>) {
+                    if (!isFinishing && !isDestroyed) onInfo(response.body())
+                }
+                override fun onFailure(call: Call<NewEmployeeInfo>, t: Throwable) {
+                    if (!isFinishing && !isDestroyed) onOffline()
+                }
+            })
+    }
+
+    private fun openNewEmployee(ebNo: String) {
+        newEmployee = NewEmployeeDialog(this, branchId, ebNo,
+            onCapture = { name -> newEmployeeName = name; captureFace() },
+            onClosed = { newEmployee = null },
+            onCreated = { code, message ->
+                showAlert("Employee Registered", message, AlertType.SUCCESS)
+                // So this phone recognises the new face without waiting for the next sync.
+                com.example.slsHrms.sync.SyncEngine.requestFacePull(this, branchId, replace = true)
+                binding.etEbId.setText(code)
+                loadEmployee(code)
+            }
+        ).also { it.show() }
     }
 
     private fun setupToolbar() {
@@ -203,20 +280,24 @@ class OnBoardingActivity : AppCompatActivity() {
     // ── Camera ───────────────────────────────────────────────────
 
     private fun setupCaptureButton() {
-        binding.btnCapture.setOnClickListener {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                openCamera()
-            } else {
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-            }
+        binding.btnCapture.setOnClickListener { captureFace() }
+    }
+
+    private fun captureFace() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            openCamera()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
     private fun openCamera() {
         enrollLauncher.launch(Intent(this, FaceEnrollActivity::class.java).apply {
             putExtra(FaceEnrollActivity.EXTRA_BRANCH_ID, branchId)
-            putExtra(FaceEnrollActivity.EXTRA_EMP_CODE, currentEmpCode)
-            putExtra(FaceEnrollActivity.EXTRA_EMP_NAME, binding.tvEmpName.text.toString())
+            val isNew = newEmployee != null
+            putExtra(FaceEnrollActivity.EXTRA_EMP_CODE, if (isNew) "" else currentEmpCode)
+            putExtra(FaceEnrollActivity.EXTRA_EMP_NAME,
+                if (isNew) newEmployeeName.ifEmpty { "New employee" } else binding.tvEmpName.text.toString())
         })
     }
 

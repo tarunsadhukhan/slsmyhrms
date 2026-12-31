@@ -25,6 +25,10 @@ data class Shift(
     @SerializedName("is_overnight")
     val isOvernight: Int? = null,
 
+    // spell_mst.active: 0 = retired. Null from a server that does not send it.
+    @SerializedName("active")
+    val active: Int? = null,
+
     @SerializedName("working_hours")
     val workingHours: Double? = 8.0
 ) {

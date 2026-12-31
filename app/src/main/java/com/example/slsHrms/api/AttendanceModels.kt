@@ -12,7 +12,9 @@ data class LeaveStatusResponse(
 
 data class LeaveStatus(
     @SerializedName("on_leave") val onLeave: Boolean?,
-    @SerializedName("payable")  val payable: String?   // "Y" = paid leave
+    @SerializedName("payable")  val payable: String?,  // "Y" = paid leave
+    /** Set when the employee is blacklisted / suspended on that date. */
+    @SerializedName("restriction") val restriction: RestrictionInfo? = null
 )
 
 data class AttendanceDetailRecord(
