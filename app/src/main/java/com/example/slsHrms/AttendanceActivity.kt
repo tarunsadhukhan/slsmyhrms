@@ -1592,7 +1592,8 @@ class AttendanceActivity : AppCompatActivity() {
             // selected spell's hours on the selected date. An overnight spell
             // (C 22:00→06:00) runs into the next morning and is dated by its
             // start day — same convention the backend uses for such rows.
-            if (capturedBase64 != null || faceValidated) {
+            // Attendance (R): a spell the operator picked may be saved at any time.
+            if ((capturedBase64 != null || faceValidated) && spellPickedDuring == null) {
                 val sh = shifts.getOrNull(shiftPos)
                 val date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(calendar.time)
                 val overnight = sh?.isOvernight == 1
