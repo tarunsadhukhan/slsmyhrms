@@ -69,11 +69,14 @@ class AttendanceActivity : AppCompatActivity() {
         const val EXTRA_TITLE = "TITLE"
         /** Camera button uses the live camera, not the phone's camera app; it and the face scan need a blink. */
         const val EXTRA_LIVE_CAPTURE = "LIVE_CAPTURE"
-        /** Date and spell follow the clock (active spells only) and cannot be edited. */
+        /** Spell (active ones only) starts on the one running now and can be changed; the date follows it. */
         const val EXTRA_CURRENT_SPELL = "CURRENT_SPELL"
     }
 
     private val currentSpellMode by lazy { intent.getBooleanExtra(EXTRA_CURRENT_SPELL, false) }
+    // Attendance (R): the running spell (position, start date) at the moment the
+    // operator chose a different one; null while the form follows the clock.
+    private var spellPickedDuring: Pair<Int, String>? = null
 
     private lateinit var binding: ActivityAttendanceBinding
     private val calendar = Calendar.getInstance()
@@ -479,7 +482,7 @@ class AttendanceActivity : AppCompatActivity() {
 
     private fun setupDate() {
         updateDateDisplay()
-        if (currentSpellMode) return        // set by the running spell, never by hand
+        if (currentSpellMode) return        // set by the spell, never by hand
 
         binding.tvDate.setOnClickListener {
             showDatePicker()
@@ -512,19 +515,35 @@ class AttendanceActivity : AppCompatActivity() {
         get(Calendar.HOUR_OF_DAY) * 60 + get(Calendar.MINUTE)
     }
 
-    /**
-     * Attendance (R): put the form on the spell running now, and with it the date.
-     * Returns true when that moved the form to another spell. Should no spell cover
-     * this hour, the list stays open for the operator to choose.
-     */
-    private fun selectRunningSpell(): Boolean {
-        if (!currentSpellMode || shifts.isEmpty()) return false
+    /** Position and start date (yyyy-MM-dd) of the spell running now, or null. */
+    private fun runningSpell(): Pair<Int, String>? {
         val now = minuteOfDay()
         val pos = shifts.indexOfFirst {
             SpellWindow.covers(it.startTime, it.endTime, it.isOvernight == 1, now)
         }
-        binding.spinnerShift.isEnabled = pos < 0
-        if (pos < 0) return false
+        if (pos < 0) return null
+        val start = spellDate(shifts[pos])
+        return pos to SimpleDateFormat("yyyy-MM-dd", Locale.US).format(start.time)
+    }
+
+    /** Today, or yesterday for the C spell once midnight has passed. */
+    private fun spellDate(shift: Shift): Calendar = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_MONTH, SpellWindow.dayOffset(
+            shift.startTime, shift.endTime, shift.isOvernight == 1, minuteOfDay()))
+    }
+
+    /**
+     * Attendance (R): put the form on the spell running now, and with it the date.
+     * Returns true when that moved the form to another spell. A spell the operator
+     * chose is kept until the running spell changes, so an old choice cannot be
+     * carried into the next spell unnoticed.
+     */
+    private fun selectRunningSpell(): Boolean {
+        if (!currentSpellMode || shifts.isEmpty()) return false
+        val running = runningSpell() ?: return false
+        if (spellPickedDuring == running) return false
+        spellPickedDuring = null
+        val pos = running.first
         val moved = binding.spinnerShift.selectedItemPosition != pos
         val before = selectedDate()
         if (moved) binding.spinnerShift.setSelection(pos)
@@ -532,13 +551,11 @@ class AttendanceActivity : AppCompatActivity() {
         return moved || selectedDate() != before
     }
 
-    /** Attendance (R): today, or yesterday for the C spell once midnight has passed. */
+    /** Attendance (R): the date goes with the spell. */
     private fun applySpellDate(shift: Shift) {
         if (!currentSpellMode) return
         val before = selectedDate()
-        calendar.timeInMillis = System.currentTimeMillis()
-        calendar.add(Calendar.DAY_OF_MONTH, SpellWindow.dayOffset(
-            shift.startTime, shift.endTime, shift.isOvernight == 1, minuteOfDay()))
+        calendar.timeInMillis = spellDate(shift).timeInMillis
         updateDateDisplay()
         // Leave and suspension are per date.
         if (selectedDate() != before) checkLeaveStatus()
@@ -674,6 +691,9 @@ class AttendanceActivity : AppCompatActivity() {
                                 binding.etShiftHours.setText(String.format(Locale.US, "%.2f", shiftHours))
                                 // Auto-fill working hours to match shift hours
                                 binding.etWorkingHours.setText(String.format(Locale.US, "%.2f", shiftHours))
+                                if (currentSpellMode) {
+                                    spellPickedDuring = runningSpell()?.takeIf { it.first != position }
+                                }
                                 applySpellDate(selectedShift)
                             }
                         }
