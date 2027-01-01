@@ -96,13 +96,11 @@ class AttendanceActivity : AppCompatActivity() {
     private var matchedOffline = false
     private var offlinePhotoPath: String? = null
     private var offlineConfidence: Double = 0.0
-    // Leave state (vw_leave_dates) for the verified employee on the selected
-    // date. leavePayable: null = not on leave, "Y" = paid leave (always
-    // saved as OT), anything else = unpaid leave (Submit disabled).
+    // Employee id for the leave / blacklist / suspension check, which runs only
+    // when Submit is pressed (checkBeforeSave).
     private var verifiedEbId: Int? = null
-    private var leavePayable: String? = null
-    // Blacklist / suspension covering the selected date; blocks Submit.
-    private var restriction: RestrictionInfo? = null
+    // Shown with the save result when paid leave turned Regular / Cash into OT.
+    private var paidLeaveNote: String? = null
     private var selectedCompanyId: Int = 0
     private var selectedBranchId: Int = 0
 
@@ -262,8 +260,7 @@ class AttendanceActivity : AppCompatActivity() {
         }
     }
 
-    /** Someone recognised by the on-device matcher: fill the code and verify it like a manual ✓,
-     *  which also shows a blacklist / suspension. */
+    /** Someone recognised by the on-device matcher: fill the code and verify it like a manual ✓. */
     private fun acceptDeviceMatch(
         empCode: String, empName: String, photoPath: String?, confidence: Double, onDevice: Boolean = true
     ) {
@@ -499,8 +496,6 @@ class AttendanceActivity : AppCompatActivity() {
             { _, year, month, day ->
                 calendar.set(year, month, day)
                 updateDateDisplay()
-                // Leave is per-date — re-check for the newly picked date.
-                checkLeaveStatus()
             },
             calendar.get(Calendar.YEAR),
             calendar.get(Calendar.MONTH),
@@ -554,11 +549,8 @@ class AttendanceActivity : AppCompatActivity() {
     /** Attendance (R): the date goes with the spell. */
     private fun applySpellDate(shift: Shift) {
         if (!currentSpellMode) return
-        val before = selectedDate()
         calendar.timeInMillis = spellDate(shift).timeInMillis
         updateDateDisplay()
-        // Leave and suspension are per date.
-        if (selectedDate() != before) checkLeaveStatus()
     }
 
     private fun updateDateDisplay() {
@@ -810,10 +802,7 @@ class AttendanceActivity : AppCompatActivity() {
                 faceValidated = false
                 matchedOffline = false
                 capturedBase64 = null
-                // ...and any leave restriction for the previous employee.
                 verifiedEbId = null
-                leavePayable = null
-                restriction = null
                 binding.btnSubmit.isEnabled = true
                 // ...and any last-worked defaults from the previous employee.
                 lastWorkedDeptId = null
@@ -848,11 +837,8 @@ class AttendanceActivity : AppCompatActivity() {
     private fun lookupEmployeeByCode(empCode: String) {
         binding.progressBar.visibility = View.VISIBLE
         binding.btnCheck.isEnabled = false
-        // Reset leave state — a failed lookup must not keep the previous
-        // employee's leave restriction (or lack of it).
+        // A failed lookup must not keep the previous employee's id.
         verifiedEbId = null
-        leavePayable = null
-        restriction = null
         binding.btnSubmit.isEnabled = true
 
         // No network: the lookup endpoint cannot answer and blocking Submit here
@@ -883,7 +869,6 @@ class AttendanceActivity : AppCompatActivity() {
                         if (result != null && result.status == "success") {
                             isEmployeeVerified = true
                             verifiedEbId = result.ebId
-                            checkLeaveStatus()
                             val name = result.empName ?: ""
                             if (name.isNotEmpty()) {
                                 binding.tvEmployeeName.text = "Employee: $name"
@@ -937,14 +922,21 @@ class AttendanceActivity : AppCompatActivity() {
                         val errorText = response.errorBody()?.string()
                         val reason = errorText?.let { extractErrorMessage(it) }
                             ?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("<") }
-                        isEmployeeVerified = false
-                        // Blacklisted in HR: not JOINED any more, so the lookup
-                        // itself is refused — with the restriction attached.
-                        runCatching {
+                        // Blacklisted in HR: not JOINED any more, so the lookup itself
+                        // is refused, with the restriction attached. That is said
+                        // when Submit is pressed, not here.
+                        val restricted = runCatching {
                             com.google.gson.JsonParser.parseString(errorText).asJsonObject
-                                .getAsJsonObject("restriction")
-                                ?.let { com.google.gson.Gson().fromJson(it, RestrictionInfo::class.java) }
-                        }.getOrNull()?.let { applyRestriction(it) }
+                                .get("restriction")?.isJsonObject == true
+                        }.getOrDefault(false)
+                        if (restricted) {
+                            isEmployeeVerified = true
+                            if (!faceValidated) binding.tvEmployeeName.text = "Employee: $empCode"
+                            binding.cardEmployeeInfo.visibility = View.VISIBLE
+                            binding.ivEmployeePhoto.setImageResource(R.drawable.ic_person)
+                            return
+                        }
+                        isEmployeeVerified = false
                         binding.tvEmployeeName.text = when {
                             reason != null -> "⚠ $reason"
                             faceValidated -> "⚠ $empCode recognised by face but not accepted by the server for attendance"
@@ -979,9 +971,6 @@ class AttendanceActivity : AppCompatActivity() {
         binding.progressBar.visibility = View.GONE
         binding.btnCheck.isEnabled = true
         isEmployeeVerified = true
-        // Leave comes from the downloaded list (checkLocalRestriction below);
-        // the server applies the same rule again on upload.
-        leavePayable = null
 
         binding.tvEmployeeName.text = "Employee: $empCode  ·  offline"
         binding.cardEmployeeInfo.visibility = View.VISIBLE
@@ -989,8 +978,7 @@ class AttendanceActivity : AppCompatActivity() {
         Toast.makeText(this, "Offline — will be verified when the network returns",
             Toast.LENGTH_SHORT).show()
 
-        checkLocalRestriction(empCode)
-
+        val date = selectedDate()
         // The gallery lookup touches the local DB, so it cannot run here.
         kotlin.concurrent.thread {
             val known = FaceGallery.lookupByCode(this, selectedBranchId, empCode)
@@ -1008,6 +996,9 @@ class AttendanceActivity : AppCompatActivity() {
             // This device's last-entry row — the offline stand-in for the
             // default_* fields the server sends online.
             val lastEntry = LastEntryStore.find(this, empCode)
+            // Blacklisted in HR: not in the employee list either, but not a typo.
+            val restricted = name == null && directory != null &&
+                EmployeeRestrictions.find(this, selectedBranchId, empCode, date) != null
 
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
@@ -1015,16 +1006,14 @@ class AttendanceActivity : AppCompatActivity() {
                 when {
                     name != null -> {
                         known?.let { verifiedEbId = it.first }
-                        // Do not write over a blacklist / suspension message.
-                        if (restriction == null) binding.tvEmployeeName.text = "Employee: $name  ·  offline"
+                        binding.tvEmployeeName.text = "Employee: $name  ·  offline"
                     }
                     // We hold the downloaded list and this code is not in it:
                     // that is a typo, not a sync gap. Say so and block Submit,
                     // rather than queueing a punch the server will only reject
                     // hours later when nobody is standing at the gate.
-                    // (Blacklisted in HR: not in that list either, and already said so.)
-                    directory != null && restriction != null -> isEmployeeVerified = false
-                    directory != null -> {
+                    // (Blacklisted in HR: refused when Submit is pressed.)
+                    directory != null && !restricted -> {
                         isEmployeeVerified = false
                         binding.tvEmployeeName.text =
                             "⚠ $empCode is not in the downloaded employee list"
@@ -1052,106 +1041,76 @@ class AttendanceActivity : AppCompatActivity() {
         }
     }
 
-    // ── Leave check (vw_leave_dates) ─────────────────────────────
-    // After the employee is verified (and again whenever the date changes),
-    // ask the backend whether the employee is on leave on the selected date.
-    // Unpaid leave → Submit disabled. Paid leave → always saved as OT
-    // (enforced in the Submit validation). The server re-checks on save.
+    // ── Leave / blacklist / suspension check, on Submit only ─────
+    // Recognising or looking up an employee says nothing about these; they are
+    // checked once the form is complete and Submit is pressed. The server
+    // re-checks on save.
 
-    private fun checkLeaveStatus() {
-        val empCode = binding.etEmployeeCode.text.toString().trim()
-        val ebId = verifiedEbId ?: run {
-            // Accepted offline by code alone: the downloaded list is all we have.
-            if (isEmployeeVerified) checkLocalRestriction(empCode)
-            return
-        }
+    /**
+     * Calls [onAllowed] (UI thread) when attendance may be saved, with true when
+     * the employee is on paid leave and the entry must be OT. Otherwise says why
+     * not. Touch is blocked meanwhile, so the checked entry is the one saved.
+     */
+    private fun checkBeforeSave(empCode: String, onAllowed: (paidLeave: Boolean) -> Unit) {
         val date = selectedDate()
+        val touchOff = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        window.addFlags(touchOff)
+        binding.progressBar.visibility = View.VISIBLE
+
+        fun finish(info: RestrictionInfo?, payable: String?) {
+            window.clearFlags(touchOff)
+            binding.progressBar.visibility = View.GONE
+            if (isFinishing || isDestroyed) return
+            when {
+                info != null ->
+                    showAlert(info.title, "${info.message}\n\nAttendance cannot be marked.")
+                payable != null && payable != "Y" -> showAlert(
+                    "On Leave",
+                    "Employee is on leave on this date — attendance cannot be saved"
+                )
+                else -> onAllowed(payable == "Y")
+            }
+        }
+
+        // The list on this device, for when the server cannot answer.
+        fun checkLocal() {
+            kotlin.concurrent.thread {
+                val info = EmployeeRestrictions.find(this, selectedBranchId, empCode, date)
+                val payable = EmployeeRestrictions.leavePayable(this, selectedBranchId, empCode, date)
+                runOnUiThread { finish(info, payable) }
+            }
+        }
+
+        // No id: accepted by code alone (offline, or blacklisted in HR).
+        val ebId = verifiedEbId ?: return checkLocal()
         RetrofitClient.getApiService(this).getAttendanceLeaveStatus(ebId, date)
             .enqueue(object : Callback<com.example.slsHrms.api.LeaveStatusResponse> {
                 override fun onResponse(
                     call: Call<com.example.slsHrms.api.LeaveStatusResponse>,
                     response: Response<com.example.slsHrms.api.LeaveStatusResponse>
                 ) {
-                    // Ignore a late response for a different employee.
-                    // ...or for a date that has been changed since.
-                    if (ebId != verifiedEbId || date != selectedDate()) return
-                    if (!response.isSuccessful) {   // incl. 504: offline, nothing cached
-                        checkLocalRestriction(empCode)
-                        return
-                    }
                     val data = response.body()?.data
-                    if (data?.restriction != null) {
-                        applyRestriction(data.restriction)
+                    if (!response.isSuccessful || data == null) {   // incl. 504: offline, nothing cached
+                        checkLocal()
                         return
                     }
-                    restriction = null
-                    applyLeaveStatus(data?.onLeave == true, data?.payable)
+                    finish(
+                        data.restriction,
+                        if (data.onLeave == true) data.payable?.trim()?.uppercase() ?: "N" else null
+                    )
                 }
 
-                override fun onFailure(call: Call<com.example.slsHrms.api.LeaveStatusResponse>, t: Throwable) {
-                    // Don't block on a network hiccup — the server enforces
-                    // the same rule again on save.
-                    if (ebId == verifiedEbId) {
-                        applyLeaveStatus(false, null)
-                        checkLocalRestriction(empCode)
-                    }
-                }
+                override fun onFailure(call: Call<com.example.slsHrms.api.LeaveStatusResponse>, t: Throwable) =
+                    checkLocal()
             })
     }
 
+    /** What to tell the operator with a saved entry: our paid-leave note and the server's. */
+    private fun savedNote(serverNote: String?): String? =
+        listOfNotNull(paidLeaveNote, serverNote).distinct().joinToString("\n\n").ifEmpty { null }
+
     private fun selectedDate(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.time)
-
-    /** Blacklisted / suspended on the selected date: tell the operator, block Submit. */
-    private fun applyRestriction(info: RestrictionInfo) {
-        restriction = info
-        binding.btnSubmit.isEnabled = false
-        binding.tvEmployeeName.text = "⚠ ${info.message}"
-        binding.cardEmployeeInfo.visibility = View.VISIBLE
-        showAlert(info.title, "${info.message}\n\nAttendance cannot be marked.")
-    }
-
-    /** The same check against the list on this device, for when there is no server. */
-    private fun checkLocalRestriction(empCode: String) {
-        val date = selectedDate()
-        kotlin.concurrent.thread {
-            val info = EmployeeRestrictions.find(this, selectedBranchId, empCode, date)
-            val payable = EmployeeRestrictions.leavePayable(this, selectedBranchId, empCode, date)
-            runOnUiThread {
-                // Ignore the answer once the employee or the date has changed.
-                if (isFinishing || date != selectedDate() ||
-                    empCode != binding.etEmployeeCode.text.toString().trim()
-                ) return@runOnUiThread
-                if (info != null) applyRestriction(info)
-                else {
-                    restriction = null
-                    applyLeaveStatus(payable != null, payable)
-                }
-            }
-        }
-    }
-
-    private fun applyLeaveStatus(onLeave: Boolean, payable: String?) {
-        leavePayable = if (onLeave) (payable?.trim()?.uppercase() ?: "N") else null
-        when {
-            !onLeave -> binding.btnSubmit.isEnabled = true
-            leavePayable == "Y" -> {
-                binding.btnSubmit.isEnabled = true
-                showAlert(
-                    "On Paid Leave",
-                    "Employee is on paid leave on this date — attendance will be saved as Over Time (OT)",
-                    AlertType.WARNING
-                )
-            }
-            else -> {
-                binding.btnSubmit.isEnabled = false
-                showAlert(
-                    "On Leave",
-                    "Employee is on leave on this date — attendance cannot be saved"
-                )
-            }
-        }
-    }
 
     // showAlert / AlertType / extractErrorMessage live in SweetAlert.kt
     // (shared with the attendance report/update screens).
@@ -1247,7 +1206,6 @@ class AttendanceActivity : AppCompatActivity() {
             val intent = Intent(this, FaceValidateActivity::class.java).apply {
                 putExtra(FaceValidateActivity.EXTRA_BRANCH_ID, selectedBranchId)
                 putExtra(FaceValidateActivity.EXTRA_CO_ID, selectedCompanyId)
-                putExtra(FaceValidateActivity.EXTRA_DATE, selectedDate())
                 putExtra(FaceValidateActivity.EXTRA_REQUIRE_BLINK,
                     this@AttendanceActivity.intent.getBooleanExtra(EXTRA_LIVE_CAPTURE, false))
             }
@@ -1323,12 +1281,11 @@ class AttendanceActivity : AppCompatActivity() {
 
                         if (result != null && result.status == "success") {
                             // setText fires the TextWatcher, which resets the
-                            // leave/verified state — set these AFTER it.
+                            // verified state — set these AFTER it.
                             binding.etEmployeeCode.setText(result.empCode ?: "")
                             capturedBase64 = base64Image
                             isEmployeeVerified = true
                             verifiedEbId = result.ebId
-                            checkLeaveStatus()
 
                             val name = result.empName ?: ""
                             if (name.isNotEmpty()) {
@@ -1478,11 +1435,12 @@ class AttendanceActivity : AppCompatActivity() {
                     if (response.isSuccessful) {
                         val result = response.body()
                         if (result != null && result.status == "success") {
+                            val note = savedNote(result.note)
                             showAlert(
                                 "Success",
                                 "Attendance marked for ${result.empName}!" +
-                                    (result.note?.let { "\n\n$it" } ?: ""),
-                                if (result.note != null) AlertType.WARNING else AlertType.SUCCESS
+                                    (note?.let { "\n\n$it" } ?: ""),
+                                if (note != null) AlertType.WARNING else AlertType.SUCCESS
                             )
                             // Clear form for next entry
                             capturedBase64 = null
@@ -1538,12 +1496,6 @@ class AttendanceActivity : AppCompatActivity() {
             val workingHoursStr = binding.etWorkingHours.text.toString().trim()
             val idleHoursStr = binding.etIdleHours.text.toString().trim()
 
-            // 0. Blacklisted / suspended on this date — the server refuses it too.
-            restriction?.let {
-                applyRestriction(it)
-                return@setOnClickListener
-            }
-
             // 1. Valid employee code (not needed for face mode)
             if (capturedBase64 == null) {
                 // Manual mode — employee code required and must be verified
@@ -1556,13 +1508,6 @@ class AttendanceActivity : AppCompatActivity() {
                     Toast.makeText(this, "Please verify employee code first (use ✓)", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-            }
-
-            // 1b. Unpaid leave — nothing may be saved. Submit is disabled for it
-            // already; this covers any path that re-enabled the button.
-            if (leavePayable != null && leavePayable != "Y") {
-                applyLeaveStatus(true, leavePayable)
-                return@setOnClickListener
             }
 
             // 2. Department must be selected
@@ -1639,67 +1584,72 @@ class AttendanceActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            // Determine att_type from selected tab
-            val attType = when {
-                // Paid leave: the day is already paid, so any entry is taken as OT.
-                leavePayable == "Y" -> "O"
-                selectedTab == "OT" -> "O"
-                selectedTab == "Cash" -> "C"
-                else -> "R"  // Regular
-            }
+            // 8. Leave, blacklist and suspension: last, and only here.
+            checkBeforeSave(empCode) { paidLeave ->
+                paidLeaveNote = if (paidLeave && selectedTab != "OT")
+                    "Employee is on paid leave on this date — saved as Over Time (OT)" else null
+                // Determine att_type from selected tab
+                val attType = when {
+                    // Paid leave: the day is already paid, so any entry is taken as OT.
+                    paidLeave -> "O"
+                    selectedTab == "OT" -> "O"
+                    selectedTab == "Cash" -> "C"
+                    else -> "R"  // Regular
+                }
 
-            // Extract actual IDs from spinners
-            val deptId = if (deptPos > 0 && departments.size >= deptPos) departments[deptPos - 1].id else null
-            val shiftId = if (shifts.isNotEmpty() && shiftPos < shifts.size) shifts[shiftPos].id else null
-            val occId = if (occPos > 0 && occupations.size >= occPos) occupations[occPos - 1].id else null
+                // Extract actual IDs from spinners
+                val deptId = if (deptPos > 0 && departments.size >= deptPos) departments[deptPos - 1].id else null
+                val shiftId = if (shifts.isNotEmpty() && shiftPos < shifts.size) shifts[shiftPos].id else null
+                val occId = if (occPos > 0 && occupations.size >= occPos) occupations[occPos - 1].id else null
 
-            // Gather all form data for debug display.
-            // A live face-validated identity (4th button) counts as Face too,
-            // even though it posts to /mark-attendance without an image.
-            val mode = if (capturedBase64 != null || faceValidated) "Face" else "Manual"
-            val deptName = if (deptPos > 0 && departments.size >= deptPos) departments[deptPos - 1].name else "N/A"
-            val shiftName = if (shifts.isNotEmpty() && shiftPos < shifts.size) shifts[shiftPos].name else "N/A"
-            val occName = if (occPos > 0 && occupations.size >= occPos) occupations[occPos - 1].name else "N/A"
-            val dateStr = binding.tvDate.text.toString()
-            val baseUrl = com.example.slsHrms.api.ApiConfig.getBaseUrl(this)
-            // Endpoint depends on whether a photo was captured (camera button),
-            // NOT on `mode` — face-validated entries post to /mark-attendance.
-            val apiUrl = if (capturedBase64 != null) "${baseUrl}attendance" else "${baseUrl}mark-attendance"
+                // Gather all form data for debug display.
+                // A live face-validated identity (4th button) counts as Face too,
+                // even though it posts to /mark-attendance without an image.
+                val mode = if (capturedBase64 != null || faceValidated) "Face" else "Manual"
+                val deptName = if (deptPos > 0 && departments.size >= deptPos) departments[deptPos - 1].name else "N/A"
+                val shiftName = if (shifts.isNotEmpty() && shiftPos < shifts.size) shifts[shiftPos].name else "N/A"
+                val occName = if (occPos > 0 && occupations.size >= occPos) occupations[occPos - 1].name else "N/A"
+                val dateStr = binding.tvDate.text.toString()
+                val baseUrl = com.example.slsHrms.api.ApiConfig.getBaseUrl(this)
+                // Endpoint depends on whether a photo was captured (camera button),
+                // NOT on `mode` — face-validated entries post to /mark-attendance.
+                val apiUrl = if (capturedBase64 != null) "${baseUrl}attendance" else "${baseUrl}mark-attendance"
 
-            val debugMsg = """
-                |API: POST $apiUrl
-                |Mode: $mode | Tab: $selectedTab | att_type: $attType
-                |EmpCode: $empCode | Date: $dateStr
-                |Dept: $deptName (id=$deptId) | Shift: $shiftName (id=$shiftId) | Occ: $occName (id=$occId)
-                |ShiftHrs: $shiftHoursStr | WorkHrs: $workingHoursStr | IdleHrs: $idleHoursStr
-                |Image: ${if (capturedBase64 != null) "${capturedBase64!!.length} chars" else "none"}
-            """.trimMargin()
+                val debugMsg = """
+                    |API: POST $apiUrl
+                    |Mode: $mode | Tab: $selectedTab | att_type: $attType
+                    |EmpCode: $empCode | Date: $dateStr
+                    |Dept: $deptName (id=$deptId) | Shift: $shiftName (id=$shiftId) | Occ: $occName (id=$occId)
+                    |ShiftHrs: $shiftHoursStr | WorkHrs: $workingHoursStr | IdleHrs: $idleHoursStr
+                    |Image: ${if (capturedBase64 != null) "${capturedBase64!!.length} chars" else "none"}
+                """.trimMargin()
 
-            android.util.Log.d("ATTENDANCE_DEBUG", debugMsg)
-            Toast.makeText(this, debugMsg, Toast.LENGTH_LONG).show()
+                android.util.Log.d("ATTENDANCE_DEBUG", debugMsg)
+                Toast.makeText(this, debugMsg, Toast.LENGTH_LONG).show()
 
-            // Format attendance date as yyyy-MM-dd for the API
-            val attendanceDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(calendar.time)
+                // Format attendance date as yyyy-MM-dd for the API
+                val attendanceDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(calendar.time)
 
-            // What is being submitted IS the employee's latest entry now —
-            // remember it so the next offline lookup pre-fills from it.
-            if (empCode.isNotBlank()) {
-                LastEntryStore.remember(this, empCode, deptId, occId, selectedMachineIds)
-            }
+                // What is being submitted IS the employee's latest entry now —
+                // remember it so the next offline lookup pre-fills from it.
+                if (empCode.isNotBlank()) {
+                    LastEntryStore.remember(this, empCode, deptId, occId, selectedMachineIds)
+                }
 
-            // All validations passed — determine Face vs Manual
-            if (capturedBase64 != null) {
-                // Face attendance — send image to /attendance
-                markAttendance(capturedBase64!!, attType, deptId, shiftId, occId,
-                    attendanceDate, shiftHours, workingHours, idleHours, capturedGeoLocation)
-            } else {
-                // Manual attendance — send emp_code to /mark-attendance.
-                // Source is "Face" when the identity came from live face-validation
-                // (4th button), otherwise "Manual".
-                val manualStatus = if (faceValidated) "Face" else "Manual"
-                markAttendanceManual(empCode, attType, deptId, shiftId, occId,
-                    attendanceDate, shiftHours, workingHours, idleHours, capturedGeoLocation,
-                    manualStatus)
+                // All validations passed — determine Face vs Manual
+                if (capturedBase64 != null) {
+                    // Face attendance — send image to /attendance
+                    markAttendance(capturedBase64!!, attType, deptId, shiftId, occId,
+                        attendanceDate, shiftHours, workingHours, idleHours, capturedGeoLocation)
+                } else {
+                    // Manual attendance — send emp_code to /mark-attendance.
+                    // Source is "Face" when the identity came from live face-validation
+                    // (4th button), otherwise "Manual".
+                    val manualStatus = if (faceValidated) "Face" else "Manual"
+                    markAttendanceManual(empCode, attType, deptId, shiftId, occId,
+                        attendanceDate, shiftHours, workingHours, idleHours, capturedGeoLocation,
+                        manualStatus)
+                }
             }
         }
     }
@@ -1761,18 +1711,20 @@ class AttendanceActivity : AppCompatActivity() {
                         val result = response.body()
                         if (result != null && result.status == "success") {
                             val who = result.empName?.takeIf { it.isNotBlank() } ?: empCode
+                            val note = savedNote(result.note)
                             if (result.queued == true) {
                                 showAlert(
                                     "Saved offline",
                                     "Attendance for $who is saved on this device and will " +
-                                        "upload automatically when the network returns.",
-                                    AlertType.SUCCESS
+                                        "upload automatically when the network returns." +
+                                        (note?.let { "\n\n$it" } ?: ""),
+                                    if (note != null) AlertType.WARNING else AlertType.SUCCESS
                                 )
                             } else {
                                 showAlert(
                                     "Success",
-                                    "Attendance marked for $who!" + (result.note?.let { "\n\n$it" } ?: ""),
-                                    if (result.note != null) AlertType.WARNING else AlertType.SUCCESS
+                                    "Attendance marked for $who!" + (note?.let { "\n\n$it" } ?: ""),
+                                    if (note != null) AlertType.WARNING else AlertType.SUCCESS
                                 )
                             }
                             // Start the face cooldown clock for this employee.

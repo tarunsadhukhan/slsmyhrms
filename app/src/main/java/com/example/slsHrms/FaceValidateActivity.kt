@@ -18,10 +18,8 @@ import com.example.slsHrms.face.FacePrefs
 import com.example.slsHrms.face.FaceEngine
 import com.example.slsHrms.face.FaceFrameAnalyzer
 import com.example.slsHrms.face.FaceGallery
-import com.example.slsHrms.api.RestrictionInfo
 import com.example.slsHrms.face.FaceOverlayView
 import com.example.slsHrms.face.Liveness
-import com.example.slsHrms.sync.EmployeeRestrictions
 import com.example.slsHrms.sync.OfflinePhotoStore
 import com.google.mlkit.vision.face.Face
 import java.io.ByteArrayOutputStream
@@ -45,8 +43,6 @@ class FaceValidateActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_BRANCH_ID = "BRANCH_ID"
         const val EXTRA_CO_ID = "CO_ID"
-        /** Attendance date (yyyy-MM-dd) the blacklist / suspension check applies to; default today. */
-        const val EXTRA_DATE = "ATTENDANCE_DATE"
         const val EXTRA_EMP_CODE = "EMP_CODE"
         const val EXTRA_EMP_NAME = "EMP_NAME"
 
@@ -76,7 +72,6 @@ class FaceValidateActivity : AppCompatActivity() {
     private lateinit var executor: ExecutorService
     private var analyzer: FaceFrameAnalyzer? = null
     private var branchId = 0
-    private var attendanceDate = ""
     private var captureOnly = false
     private var requireBlink = false
     private val liveness = Liveness()
@@ -105,8 +100,6 @@ class FaceValidateActivity : AppCompatActivity() {
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         branchId = intent.getIntExtra(EXTRA_BRANCH_ID, 0)
-        attendanceDate = intent.getStringExtra(EXTRA_DATE)
-            ?: java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
         captureOnly = intent.getBooleanExtra(EXTRA_CAPTURE_ONLY, false)
         requireBlink = intent.getBooleanExtra(EXTRA_REQUIRE_BLINK, false)
         executor = Executors.newSingleThreadExecutor()
@@ -197,10 +190,8 @@ class FaceValidateActivity : AppCompatActivity() {
             }
             val match = FaceGallery.match(this, branchId, embedding)
             val score = match?.let { String.format("%.2f", it.similarity) }
-            val blocked = match?.takeIf { it.verdict == FaceGallery.Verdict.ACCEPT }?.let { restrictionFor(it) }
             boxes.add(
-                if (blocked != null) FaceOverlayView.Box(box, "${match.empName}  ${blocked.title.uppercase()}", false)
-                else when (match?.verdict) {
+                when (match?.verdict) {
                     FaceGallery.Verdict.ACCEPT -> FaceOverlayView.Box(box, "${match.empName}  $score", true)
                     FaceGallery.Verdict.REVIEW -> FaceOverlayView.Box(box, "${match.empName}?  $score", false)
                     else -> FaceOverlayView.Box(box, "UNKNOWN", false)
@@ -244,25 +235,6 @@ class FaceValidateActivity : AppCompatActivity() {
         }
     }
 
-    /** Analysis thread only — the list may have to come from Room. */
-    private fun restrictionFor(match: FaceGallery.Match): RestrictionInfo? =
-        EmployeeRestrictions.find(this, branchId, match.empCode, attendanceDate)
-
-    /** Blacklisted / suspended: say so and go back without a result. */
-    private fun showRestricted(match: FaceGallery.Match, info: RestrictionInfo, photoPath: String?) {
-        OfflinePhotoStore.delete(photoPath)
-        if (isFinishing || isDestroyed) return
-        AlertDialog.Builder(this)
-            .setTitle("⛔ ${info.title}")
-            .setMessage("${match.empName} (${match.empCode})\n\n${info.message}\n\nAttendance cannot be marked.")
-            .setCancelable(false)
-            .setPositiveButton("OK") { _, _ ->
-                setResult(RESULT_CANCELED)
-                finish()
-            }
-            .show()
-    }
-
     /** Streak logic for the face in front; fires the result exactly once. */
     private fun decide(match: FaceGallery.Match?, frame: Bitmap) {
         if (match != null) android.util.Log.d(
@@ -289,11 +261,6 @@ class FaceValidateActivity : AppCompatActivity() {
             acceptStreak++; reviewStreak = 0
             if (acceptStreak >= CONFIRM_FRAMES && done.compareAndSet(false, true)) {
                 analyzer?.paused = true
-                val blocked = restrictionFor(match)
-                if (blocked != null) {
-                    runOnUiThread { showRestricted(match, blocked, null) }
-                    return
-                }
                 val photo = OfflinePhotoStore.write(this, toJpegBytes(frame))
                 runOnUiThread { returnResult(match, photo) }
             }
@@ -302,14 +269,13 @@ class FaceValidateActivity : AppCompatActivity() {
             if (reviewStreak >= REVIEW_FRAMES && done.compareAndSet(false, true)) {
                 analyzer?.paused = true
                 val photo = OfflinePhotoStore.write(this, toJpegBytes(frame))
-                val blocked = restrictionFor(match)
-                runOnUiThread { confirmLowConfidence(match, photo, blocked) }
+                runOnUiThread { confirmLowConfidence(match, photo) }
             }
         }
     }
 
     /** Borderline score: one tap from the operator instead of a silent guess. */
-    private fun confirmLowConfidence(match: FaceGallery.Match, photoPath: String?, blocked: RestrictionInfo?) {
+    private fun confirmLowConfidence(match: FaceGallery.Match, photoPath: String?) {
         if (isFinishing || isDestroyed) return
         AlertDialog.Builder(this)
             .setTitle("Confirm employee")
@@ -321,8 +287,7 @@ class FaceValidateActivity : AppCompatActivity() {
             )
             .setCancelable(false)
             .setPositiveButton("Yes") { _, _ ->
-                if (blocked != null) showRestricted(match, blocked, photoPath)
-                else returnResult(match, photoPath)
+                returnResult(match, photoPath)
             }
             .setNegativeButton("No") { _, _ ->
                 OfflinePhotoStore.delete(photoPath)
