@@ -94,8 +94,8 @@ class AttendanceActivity : AppCompatActivity() {
     private var offlinePhotoPath: String? = null
     private var offlineConfidence: Double = 0.0
     // Leave state (vw_leave_dates) for the verified employee on the selected
-    // date. leavePayable: null = not on leave, "Y" = paid leave (only Cash/OT
-    // allowed), anything else = unpaid leave (Submit disabled).
+    // date. leavePayable: null = not on leave, "Y" = paid leave (always
+    // saved as OT), anything else = unpaid leave (Submit disabled).
     private var verifiedEbId: Int? = null
     private var leavePayable: String? = null
     // Blacklist / suspension covering the selected date; blocks Submit.
@@ -959,8 +959,8 @@ class AttendanceActivity : AppCompatActivity() {
         binding.progressBar.visibility = View.GONE
         binding.btnCheck.isEnabled = true
         isEmployeeVerified = true
-        // Leave status needs the server; offline we cannot know, so no
-        // restriction is applied and the server re-checks on save.
+        // Leave comes from the downloaded list (checkLocalRestriction below);
+        // the server applies the same rule again on upload.
         leavePayable = null
 
         binding.tvEmployeeName.text = "Employee: $empCode  ·  offline"
@@ -1035,7 +1035,7 @@ class AttendanceActivity : AppCompatActivity() {
     // ── Leave check (vw_leave_dates) ─────────────────────────────
     // After the employee is verified (and again whenever the date changes),
     // ask the backend whether the employee is on leave on the selected date.
-    // Unpaid leave → Submit disabled. Paid leave → only Cash/OT allowed
+    // Unpaid leave → Submit disabled. Paid leave → always saved as OT
     // (enforced in the Submit validation). The server re-checks on save.
 
     private fun checkLeaveStatus() {
@@ -1055,6 +1055,10 @@ class AttendanceActivity : AppCompatActivity() {
                     // Ignore a late response for a different employee.
                     // ...or for a date that has been changed since.
                     if (ebId != verifiedEbId || date != selectedDate()) return
+                    if (!response.isSuccessful) {   // incl. 504: offline, nothing cached
+                        checkLocalRestriction(empCode)
+                        return
+                    }
                     val data = response.body()?.data
                     if (data?.restriction != null) {
                         applyRestriction(data.restriction)
@@ -1092,15 +1096,16 @@ class AttendanceActivity : AppCompatActivity() {
         val date = selectedDate()
         kotlin.concurrent.thread {
             val info = EmployeeRestrictions.find(this, selectedBranchId, empCode, date)
+            val payable = EmployeeRestrictions.leavePayable(this, selectedBranchId, empCode, date)
             runOnUiThread {
                 // Ignore the answer once the employee or the date has changed.
                 if (isFinishing || date != selectedDate() ||
                     empCode != binding.etEmployeeCode.text.toString().trim()
                 ) return@runOnUiThread
                 if (info != null) applyRestriction(info)
-                else if (restriction != null) {
+                else {
                     restriction = null
-                    binding.btnSubmit.isEnabled = true
+                    applyLeaveStatus(payable != null, payable)
                 }
             }
         }
@@ -1114,7 +1119,7 @@ class AttendanceActivity : AppCompatActivity() {
                 binding.btnSubmit.isEnabled = true
                 showAlert(
                     "On Paid Leave",
-                    "Employee is on paid leave on this date — only Cash or Over Time attendance is allowed",
+                    "Employee is on paid leave on this date — attendance will be saved as Over Time (OT)",
                     AlertType.WARNING
                 )
             }
@@ -1533,15 +1538,10 @@ class AttendanceActivity : AppCompatActivity() {
                 }
             }
 
-            // 1b. Paid leave (vw_leave_dates payable='Y') — only Cash / OT
-            // attendance is allowed; a Regular mark would double-pay the day.
-            // (Unpaid leave never reaches here — Submit is disabled for it.)
-            if (leavePayable == "Y" && selectedTab == "Regular") {
-                showAlert(
-                    "On Paid Leave",
-                    "Employee is on paid leave on this date — only Cash or Over Time attendance is allowed",
-                    AlertType.WARNING
-                )
+            // 1b. Unpaid leave — nothing may be saved. Submit is disabled for it
+            // already; this covers any path that re-enabled the button.
+            if (leavePayable != null && leavePayable != "Y") {
+                applyLeaveStatus(true, leavePayable)
                 return@setOnClickListener
             }
 
@@ -1619,9 +1619,11 @@ class AttendanceActivity : AppCompatActivity() {
             }
 
             // Determine att_type from selected tab
-            val attType = when (selectedTab) {
-                "OT" -> "O"
-                "Cash" -> "C"
+            val attType = when {
+                // Paid leave: the day is already paid, so any entry is taken as OT.
+                leavePayable == "Y" -> "O"
+                selectedTab == "OT" -> "O"
+                selectedTab == "Cash" -> "C"
                 else -> "R"  // Regular
             }
 

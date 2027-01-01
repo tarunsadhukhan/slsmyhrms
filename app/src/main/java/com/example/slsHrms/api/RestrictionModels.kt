@@ -21,7 +21,16 @@ data class ActiveRestriction(
     @SerializedName("message")   val message: String?
 )
 
+/** Approved leave of one employee; both dates inclusive. */
+data class ActiveLeave(
+    @SerializedName("emp_code")  val empCode: String?,
+    @SerializedName("payable")   val payable: String?,    // Y = paid leave
+    @SerializedName("from_date") val fromDate: String?,
+    @SerializedName("to_date")   val toDate: String?
+)
+
 data class ActiveRestrictionResponse(
     @SerializedName("status")       val status: String?,
-    @SerializedName("restrictions") val restrictions: List<ActiveRestriction>?
+    @SerializedName("restrictions") val restrictions: List<ActiveRestriction>?,
+    @SerializedName("leaves")       val leaves: List<ActiveLeave>? = null   // null = older server
 )

@@ -122,8 +122,8 @@ data class LastEntryEntity(
 )
 
 /**
- * One blacklist / suspension of the branch, current or upcoming. Replaced as a
- * whole on every pull (see EmployeeRestrictions).
+ * One blacklist / suspension / leave of the branch, current or upcoming. Replaced
+ * as a whole on every pull; `type` says which (see EmployeeRestrictions).
  */
 @Entity(tableName = "employee_restriction")
 data class RestrictionEntity(
